@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Swipe Runner — Endless Runner</title>
+  <style>
+    :root{--bg:#87CEEB;--ground:#4b3f2f;--accent:#ffcc00}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial}
+    #gameWrap{display:flex;align-items:center;justify-content:center;height:100vh;background:linear-gradient(#9fd7ff, #76c7ff);}
+    canvas{border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.25);touch-action: none}
+    .ui{position:absolute;left:16px;top:16px;color:#222;font-weight:700;text-shadow:0 1px 0 #fff;}
+    .ui .score{font-size:20px}
+    .ui .high{font-size:12px;opacity:.85}
+    .bottom-ui{position:absolute;right:16px;bottom:16px;color:#222;text-align:right}
+    .btns{position:absolute;left:50%;transform:translateX(-50%);bottom:20px;display:flex;gap:12px}
+    .control{width:56px;height:56px;border-radius:12px;background:rgba(255,255,255,.85);display:flex;align-items:center;justify-content:center;box-shadow:0 6px 14px rgba(0,0,0,.12);font-weight:800}
+    .hint{position:absolute;left:50%;transform:translateX(-50%);top:10px;background:rgba(255,255,255,.75);padding:6px 10px;border-radius:999px;font-weight:600}
+    @media (max-width:600px){canvas{width:360px;height:640px}} 
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <div style="position:relative">
+      <div class="hint">Swipe up to jump • Swipe down to duck • Tap to pause</div>
+      <canvas id="c" width="480" height="720"></canvas>
+      <div class="ui">
+        <div class="score">Score: <span id="score">0</span></div>
+        <div class="high">High: <span id="high">0</span></div>
+      </div>
+      <div class="bottom-ui">
+        <div>Distance: <span id="dist">0</span> m</div>
+      </div>
+      <div class="btns" style="pointer-events:none">
+        <div class="control">↑</div>
+        <div class="control">↓</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  // GPT-5 demo: compact, single-file mobile-first endless runner
+  // Controls: swipe up to jump, swipe down to duck. Tap to pause.
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  let running = true;
+
+  // UI nodes
+  const scoreNode = document.getElementById('score');
+  const highNode = document.getElementById('high');
+  const distNode = document.getElementById('dist');
+
+  // Game state
+  const state = {
+    player: null,
+    obstacles: [],
+    coins: [],
+    speed: 4,
+    baseSpeed: 4,
+    gravity: 0.7,
+    spawnTimer: 0,
+    coinTimer: 0,
+    score: 0,
+    distance: 0,
+    high: parseInt(localStorage.getItem('sr-high')||0,10) || 0,
+    tick: 0
+  };
+
+  highNode.textContent = state.high;
+
+  // Player
+  class Player{
+    constructor(){
+      this.x = 90; this.y = H-150; this.w = 48; this.h = 64;
+      this.vy = 0; this.grounded = true; this.duck = false; this.jumpPower = -13; this.slideTimer=0;
+      this.color = '#ff6b6b';
+    }
+    update(){
+      // gravity
+      this.vy += state.gravity;
+      this.y += this.vy;
+      if(this.y + this.h >= H-80){ this.y = H-80 - this.h; this.vy = 0; this.grounded = true; this.duck=false; }
+      if(this.slideTimer>0){ this.slideTimer--; if(this.slideTimer===0) this.duck=false }
+    }
+    jump(){ if(this.grounded){ this.vy = this.jumpPower; this.grounded=false; this.duck=false }}
+    slide(){ if(!this.duck && !this.grounded){ /* mid-air duck ignored */ } else { this.duck=true; this.slideTimer=30 }}
+    box(){ if(this.duck) return {x:this.x,y:this.y+this.h/2,w:this.w,h:this.h/2}; return {x:this.x,y:this.y,w:this.w,h:this.h}; }
+    draw(){ ctx.fillStyle=this.color; const b=this.box(); ctx.fillRect(b.x,b.y,b.w,b.h); }
+  }
+
+  // Obstacles
+  class Obstacle{
+    constructor(){
+      this.w = 40 + Math.random()*30; this.h = 40 + Math.random()*60; this.x = W + 40; this.y = H-80 - this.h; this.color='#3b3b3b';
+    }
+    update(){ this.x -= state.speed }
+    off(){ return this.x + this.w < -10 }
+    box(){ return {x:this.x,y:this.y,w:this.w,h:this.h} }
+    draw(){ ctx.fillStyle=this.color; ctx.fillRect(this.x,this.y,this.w,this.h) }
+  }
+
+  // Coin
+  class Coin{
+    constructor(){ this.r = 12; this.x = W + 20; this.y = H-80 - (60 + Math.random()*160); this.col = '#ffcc00' }
+    update(){ this.x -= state.speed }
+    off(){ return this.x + this.r < -10 }
+    box(){ return {x:this.x-this.r,y:this.y-this.r,w:this.r*2,h:this.r*2} }
+    draw(){ ctx.beginPath(); ctx.fillStyle=this.col; ctx.arc(this.x,this.y,this.r,0,Math.PI*2); ctx.fill(); ctx.closePath(); }
+  }
+
+  // collision helper
+  function hit(a,b){ return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h) }
+
+  // game init
+  function reset(){ state.player = new Player(); state.obstacles=[]; state.coins=[]; state.speed=state.baseSpeed; state.score=0; state.distance=0; state.spawnTimer=0; state.coinTimer=0; state.tick=0; running=true }
+  reset();
+
+  // input - taps + swipe detection
+  let touchStart = null;
+  canvas.addEventListener('pointerdown', e=>{ touchStart={x:e.clientX,y:e.clientY,t:Date.now()}; });
+  canvas.addEventListener('pointerup', e=>{
+    if(!touchStart) return; const dx = e.clientX - touchStart.x; const dy = e.clientY - touchStart.y; const dt = Date.now() - touchStart.t;
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+    if(dt<300 && ax<10 && ay<10){ // tap
+      running = !running; // pause
+      touchStart=null; return;
+    }
+    if(ay>ax && ay>30){ if(dy<0) state.player.jump(); else state.player.slide() }
+    else if(ax>ay && ax>30){ if(dx<0) {/* left swipe - optional */} else {/* right swipe - optional */} }
+    touchStart=null;
+  });
+
+  // keyboard
+  window.addEventListener('keydown', e=>{
+    if(e.key===' '||e.key==='ArrowUp') state.player.jump();
+    if(e.key==='ArrowDown') state.player.slide();
+    if(e.key==='p') running=!running;
+  });
+
+  // spawn logic
+  function spawnLogic(){
+    state.spawnTimer -= 1;
+    if(state.spawnTimer <= 0){ state.obstacles.push(new Obstacle()); state.spawnTimer = 60 - Math.min(40, Math.floor(state.tick/300)); }
+    state.coinTimer -= 1;
+    if(state.coinTimer <= 0){ if(Math.random()<0.8) state.coins.push(new Coin()); state.coinTimer = 110 - Math.min(60, Math.floor(state.tick/200)); }
+  }
+
+  // main update
+  function update(){
+    if(!running) return;
+    state.tick++;
+    // speed increases gradually
+    state.speed = state.baseSpeed + Math.floor(state.tick/600);
+    state.player.update();
+    spawnLogic();
+    // obstacles
+    for(let i=state.obstacles.length-1;i>=0;i--){ const ob=state.obstacles[i]; ob.update(); if(ob.off()) state.obstacles.splice(i,1); }
+    for(let i=state.coins.length-1;i>=0;i--){ const c=state.coins[i]; c.update(); if(c.off()) state.coins.splice(i,1); }
+
+    // collisions
+    const pbox = state.player.box();
+    for(let i=state.obstacles.length-1;i>=0;i--){ const ob=state.obstacles[i]; if(hit(pbox,ob.box())){ gameOver(); return } }
+    for(let i=state.coins.length-1;i>=0;i--){ const c=state.coins[i]; if(hit(pbox,c.box())){ state.coins.splice(i,1); state.score+=10; state.distance+=2; } }
+
+    // scoring by distance
+    state.distance += state.speed/60; state.score += 0.05 * state.speed; // small incremental
+    scoreNode.textContent = Math.floor(state.score);
+    distNode.textContent = Math.floor(state.distance);
+  }
+
+  function gameOver(){ running=false; const final = Math.floor(state.score);
+    if(final > state.high){ state.high = final; localStorage.setItem('sr-high', state.high); highNode.textContent = state.high }
+    // show overlay
+    setTimeout(()=>{
+      if(confirm('Game over! Score: ' + final + '\nPlay again?')){ reset(); }
+    },50);
+  }
+
+  // draw
+  function drawBackground(){
+    // sky gradient already via body; draw ground and parallax hills
+    // ground
+    ctx.fillStyle = '#5c3c2b'; ctx.fillRect(0,H-80,W,80);
+    // simple parallax hills
+    for(let i=0;i<3;i++){
+      ctx.beginPath(); const offset = (state.tick * (0.2 + i*0.15)) % (W+200);
+      ctx.fillStyle = ['#7fbf7f','#6fbf8f','#5fbf9f'][i%3];
+      ctx.ellipse(W/2 - offset/2, H-120 - i*20, W, 60 + i*20, 0, 0, Math.PI*2); ctx.fill(); ctx.closePath();
+    }
+  }
+
+  function draw(){
+    // clear
+    ctx.clearRect(0,0,W,H);
+    // background
+    drawBackground();
+    // coins
+    for(const c of state.coins) c.draw();
+    // obstacles
+    for(const o of state.obstacles) o.draw();
+    // player
+    state.player.draw();
+
+    // HUD (in-canvas for visual polish)
+    ctx.fillStyle='rgba(255,255,255,0.6)'; ctx.fillRect(12,12,120,36); ctx.fillStyle='#111'; ctx.font='18px Inter, Arial'; ctx.fillText('Score: ' + Math.floor(state.score), 20, 36);
+  }
+
+  // main loop
+  function loop(){ update(); draw(); requestAnimationFrame(loop) }
+  loop();
+
+  // Resize canvas for crispness on different DPR
+  function fit(){ const dpr = Math.min(window.devicePixelRatio || 1, 2); const cssW = Math.min(window.innerWidth-24, 420); const cssH = Math.min(window.innerHeight-48, 780); canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px'; canvas.width = Math.floor(cssW * dpr); canvas.height = Math.floor(cssH * dpr); ctx.setTransform(dpr,0,0,dpr,0,0); }
+  window.addEventListener('resize', fit); fit();
+
+  // tiny tutorial: allow tapping on mobile to restart if dead
+  // expose debug
+  window._sr = state;
+  </script>
+</body>
+</html>
